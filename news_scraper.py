@@ -1,6 +1,8 @@
 import requests
 from bs4 import BeautifulSoup
 import os
+import sys
+import time
 
 # روابط أخبار جوجل
 CATEGORIES = {
@@ -20,20 +22,38 @@ CATEGORY_DEFAULT_IMAGES = {
 
 NEWS_SCRIPT_URL = os.getenv("NEWS_SCRIPT_URL")
 
+def fetch_feed(url, headers, attempts=3):
+    """جلب الخلاصة مع إعادة المحاولة. بيرجع response لو نجح، و None لو كل المحاولات فشلت."""
+    last_err = ""
+    for attempt in range(1, attempts + 1):
+        try:
+            res = requests.get(url, headers=headers, timeout=30)
+            if res.status_code == 200:
+                return res
+            last_err = f"HTTP {res.status_code}"
+        except Exception as e:
+            last_err = f"{type(e).__name__}: {e}"
+        print(f"⚠️ محاولة {attempt} فشلت ({last_err})")
+        if attempt < attempts:
+            time.sleep(2 * attempt)
+    print(f"❌ فشل نهائي بعد {attempts} محاولات: {last_err}")
+    return None
+
+
 def scrape_news():
     all_news = []
     headers = {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
     }
     
+    failed = []
     for cat_name, url in CATEGORIES.items():
+        print(f"📡 سحب من أخبار جوجل لقسم: {cat_name}...")
+        res = fetch_feed(url, headers)
+        if res is None:
+            failed.append(cat_name)
+            continue
         try:
-            print(f"📡 سحب من أخبار جوجل لقسم: {cat_name}...")
-            res = requests.get(url, headers=headers, timeout=30)
-            
-            if res.status_code != 200:
-                continue
-
             soup = BeautifulSoup(res.content, 'html.parser')
             items = soup.find_all('item')
             
@@ -61,10 +81,17 @@ def scrape_news():
                 })
                 count += 1
             print(f"✅ تم سحب {count} أخبار لـ {cat_name}")
-                
+            if count == 0:
+                failed.append(cat_name)
+
         except Exception as e:
             print(f"❌ خطأ في {cat_name}: {str(e)}")
-            
+            failed.append(cat_name)
+
+    if failed:
+        print(f"❌ أقسام ناقصة: {'، '.join(failed)} — مش هنبعت بيانات ناقصة عشان الشيت ما يتفضاش")
+        sys.exit(1)
+
     return all_news
 
 # الإرسال لجوجل شيت
