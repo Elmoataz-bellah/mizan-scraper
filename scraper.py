@@ -1,11 +1,19 @@
 import requests
 from bs4 import BeautifulSoup
-import os
+import sys
+import time
 
 # الرابط الخاص ببيانات القطاعات والأسهم
 url = "https://egksco-online.com/etrade/Sectors.aspx"
 # يفضل دائماً استخدام Environment Variable للرابط، لكن وضعته لك هنا مباشرة كما طلبت
 APP_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzHsQnJf_H8OHvg4bgH9qyBtqjYWVj3jaSDL0Nx5RLF-BNBS3Qno0fF35CA1v9pCRo/exec"
+
+# أقل عدد شركات مقبول قبل الإرسال.
+# لو الصفحة رجعت أقل من كده، السكريبت بيفشل ويبعت إشارة حمراء، والشيت بيفضل زي ما هو
+# بدل ما قائمة كاملة تتمسح وتتحول لـ٢٢ شركة.
+MIN_STOCKS = 120
+
+ZERO = ["0", "0.00", "0.0", ""]
 
 def clean_name(name):
     """تنظيف اسم الشركة ليحتوي على أول 3 كلمات فقط"""
@@ -14,83 +22,112 @@ def clean_name(name):
         return " ".join(words[:3])
     return name
 
-def get_stocks_data():
+def to_num(text):
+    """خلية نصية -> رقم. بترجع None لو مش رقم (فراغ، نص، أو شرطة)"""
+    if text is None:
+        return None
+    t = text.replace(",", "").replace("%", "").strip()
+    if t in ZERO:
+        return None
+    try:
+        return float(t)
+    except ValueError:
+        return None
+
+def fetch_table():
+    """سحب الصفحة مع ٣ محاولات — الموقع بيرجع صفحات ناقصة أحياناً"""
     headers = {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
     }
-    
-    try:
-        print("📡 جاري سحب بيانات الأسهم...")
-        response = requests.get(url, headers=headers, timeout=25)
-        soup = BeautifulSoup(response.content, 'html.parser')
-        
-        # البحث عن الجدول من خلال الـ ID
-        table = soup.find("table", {"id": "ctl00_MainContent_SymbolsGridView1"})
-        
-        if not table:
-            print("❌ لم يتم العثور على جدول البيانات")
-            return []
+    last_err = None
+    for attempt in range(1, 4):
+        try:
+            print(f"📡 محاولة {attempt}: جاري سحب بيانات الأسهم...")
+            response = requests.get(url, headers=headers, timeout=25)
+            response.raise_for_status()
+            soup = BeautifulSoup(response.content, 'html.parser')
+            table = soup.find("table", {"id": "ctl00_MainContent_SymbolsGridView1"})
+            if table:
+                return table
+            last_err = "لم يتم العثور على جدول البيانات"
+        except Exception as e:
+            last_err = f"{type(e).__name__}: {e}"
+        print(f"⚠️ المحاولة {attempt} فشلت: {last_err}")
+        if attempt < 3:
+            time.sleep(10)
+    return None
 
-        rows = table.find_all("tr")
-        results = []
-        
-        # البدء من الصف الثاني لتخطي العناوين
-        for row in rows[1:]: 
-            cols = row.find_all("td")
-            if len(cols) >= 10:
-                # استخراج القيم الأساسية
-                name_raw = cols[0].text.strip()
-                price_val = cols[2].text.strip()    # السعر الحالي
-                alt_price = cols[3].text.strip()    # سعر الإغلاق السابق (احتياطي)
-                change_percent = cols[4].text.strip() # نسبة التغير
-
-                # 1. اختيار السعر المناسب (لو الأساسي صفر ناخد الاحتياطي)
-                last_price = price_val if price_val not in ["0", "0.00", "0.0", ""] else alt_price
-                
-                # 2. 🛑 فلترة الأصفار: لو لسه السعر صفر أو فاضي، نتخطى هذا السهم تماماً
-                if last_price in ["0", "0.00", "0.0", ""]:
-                    continue 
-
-                # 3. معالجة الاسم وإضافة البيانات
-                # نتأكد إن الاسم مش مجرد رقم (ID) بل نص حقيقي
-                if name_raw and not name_raw.replace('.', '').isdigit():
-                    results.append({
-                        "name": clean_name(name_raw),
-                        "price": last_price,
-                        "change": change_percent
-                    })
-                elif len(cols) > 1:
-                     name_alt = cols[1].text.strip()
-                     if name_alt and not name_alt.replace('.', '').isdigit():
-                         results.append({
-                            "name": clean_name(name_alt),
-                            "price": last_price,
-                            "change": change_percent
-                        })
-
-        return results
-    except Exception as e:
-        print(f"❌ خطأ أثناء السحب: {e}")
+def get_stocks_data():
+    table = fetch_table()
+    if table is None:
+        print("❌ مفيش جدول بيانات بعد ٣ محاولات — مش حينفع أبعت حاجة")
         return []
+
+    rows = table.find_all("tr")
+    results = []
+
+    # ترتيب الأعمدة في الجدول (٩ أعمدة في صف العنوان):
+    # 0 الاسم | 1 اخر سعر | 2 سعر الفتح | 3 أعلى سعر | 4 أقل سعر | 5 إقفال سابق | 6 نسبة التغير | 7 الكمية | 8 القيمة
+    # صفوف الشركات فيها ١٣ خلية (الزيادة من صف نسبة التغير المتكسّر في الصفحة)،
+    # بس أول ٦ خلايا بنفس الترتيب، فبنتعامل مع الأرقام الثابتة دي.
+    for row in rows[1:]:
+        cols = row.find_all("td")
+        if len(cols) < 6:
+            continue
+
+        name_raw = cols[0].text.strip()
+
+        # صفوف العنوان بتتكرر جوه الجدول كل شوية — مش شركات
+        if not name_raw or "اسم الشركة" in name_raw:
+            continue
+        # الاسم لازم يكون نص حقيقي مش رقم
+        if name_raw.replace('.', '').isdigit():
+            continue
+
+        last_price = to_num(cols[1].text)    # اخر سعر
+        prev_close = to_num(cols[5].text)    # إقفال سابق
+
+        # السهم اللي ما اتداولش النهاردة: بناخد إقفال سابق بدل ما نشيله
+        price = last_price if (last_price and last_price > 0) else prev_close
+        if not price or price <= 0:
+            continue
+        if not prev_close or prev_close <= 0:
+            prev_close = price
+
+        results.append({
+            "name": clean_name(name_raw),
+            "price": price,          # اخر سعر
+            "change": prev_close     # إقفال سابق — الكود بيحسب نسبة التغير منه
+        })
+
+    return results
 
 # --- تنفيذ السكريبت ---
 stocks = get_stocks_data()
 
-if stocks:
-    # حذف التكرار بناءً على اسم الشركة
-    unique_stocks = list({v['name']: v for v in stocks}.values())
-    
-    print(f"✅ تم تصفية البيانات: متبقي {len(unique_stocks)} شركة (بعد حذف الأصفار والتكرار).")
-    
-    try:
-        # إرسال البيانات إلى Google Apps Script
-        res = requests.post(
-            APP_SCRIPT_URL, 
-            json={"type": "update_stocks", "data": unique_stocks},
-            timeout=30
-        )
-        print(f"🚀 رد جوجل شيت: {res.text}")
-    except Exception as e:
-        print(f"❌ فشل الإرسال لجوجل: {e}")
-else:
+if not stocks:
     print("⚠️ لا توجد بيانات صالحة لإرسالها.")
+    sys.exit(1)
+
+# حذف التكرار بناءً على اسم الشركة
+unique_stocks = list({v['name']: v for v in stocks}.values())
+
+print(f"✅ تم تصفية البيانات: متبقي {len(unique_stocks)} شركة (بعد حذف الأصفار والتكرار).")
+
+# حماية: مش بنمسح الشيت بقائمة ناقصة
+if len(unique_stocks) < MIN_STOCKS:
+    print(f"🛑 البيانات ناقصة: {len(unique_stocks)} شركة بس (الحد الأدنى {MIN_STOCKS})."
+          " مش حينفع أبعت — الشيت سايب زي ما هو.")
+    sys.exit(1)
+
+try:
+    # إرسال البيانات إلى Google Apps Script
+    res = requests.post(
+        APP_SCRIPT_URL,
+        json={"type": "update_stocks", "data": unique_stocks},
+        timeout=120
+    )
+    print(f"🚀 رد جوجل شيت: {res.text}")
+except Exception as e:
+    print(f"❌ فشل الإرسال لجوجل: {e}")
+    sys.exit(1)
