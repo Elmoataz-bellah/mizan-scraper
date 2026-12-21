@@ -1,8 +1,10 @@
 import requests
 from bs4 import BeautifulSoup
+import json
 import re
 import sys
 import time
+from datetime import date, datetime
 
 # الرابط الخاص ببيانات القطاعات والأسهم
 url = "https://egksco-online.com/etrade/Sectors.aspx"
@@ -15,6 +17,44 @@ APP_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzHsQnJf_H8OHvg4bgH9qy
 MIN_STOCKS = 120
 
 ZERO = ["0", "0.00", "0.0", ""]
+
+# ===== القطاعات =====
+# نفس الصفحة فيها قائمة منسدلة بالقطاعات. اختيار قطاع = postback عادي،
+# وبيرجع نفس الجدول بس متفلتر على القطاع. القيم دي من الصفحة نفسها:
+# 1 = كل السوق (مش محتاجينه، إحنا عندنا قائمة الأسهم أصلاً)، والباقي القطاعات.
+SECTOR_DROPDOWN = "ctl00$MainContent$SectorsDropDownList"
+SECTOR_GRID = "ctl00_MainContent_SymbolsGridView1"
+SECTORS = [
+    ("2", "اتصالات"),
+    ("3", "بنوك"),          # المصدر بيسميه BANK — بنعرضه بالعربي زي باقي القطاعات
+    ("6", "الكيماويات"),
+    ("8", "الاسكان"),
+    ("9", "موارد اساسيه"),
+    ("10", "التشييد ومواد البناء"),
+    ("11", "خدمات مالية"),
+    ("12", "اغذية ومشروبات"),
+    ("13", "رعاية صحية وادوية"),
+    ("14", "اعلام"),
+    ("15", "غاز وبترول"),
+    ("16", "سياحة وترفية"),
+    ("17", "تكنولوجيا"),
+    ("18", "موزعون وتجارة تجزئة"),
+    ("20", "خدمات ومنتجات صناعية وسيارات"),
+    ("21", "منتجات منزلية وشخصية"),
+    ("22", "OTC"),
+    ("23", "بورصة النيل"),
+]
+# عضوية الشركة في قطاعها مش بتتغير كل يوم، فبنحفظ الخريطة في ملف جنب السكريبت
+# وبنحدّثها مرة في الأسبوع بالكتير. لو الملف مش موجود (زي أول تشغيلة على GitHub)
+# بنجيبها كلها من جديد.
+SECTOR_CACHE_FILE = "sector_map.json"
+SECTOR_CACHE_DAYS = 7
+# صفحات القطاعات تقيلة (حوالي ١.٣ ميجا للصفحة)، فبناخدها واحدة ورا التانية
+# بفاصل صغير بدل ما نضرب الموقع بكل الطلبات مرة واحدة.
+SECTOR_PAUSE = 0.6
+# أقل عدد أكواد مقبول في الخريطة قبل ما نعتبرها فاشلة.
+# أقل من كده معناها إن الصفحات رجعت ناقصة، وساعتها منبعتش قطاعات غلط.
+SECTOR_MIN_CODES = 50
 
 def clean_name(name):
     """تنظيف اسم الشركة ليحتوي على أول 3 كلمات فقط"""
@@ -38,11 +78,14 @@ def to_num(text):
     except ValueError:
         return None
 
-def fetch_table():
-    """سحب الصفحة مع ٣ محاولات — الموقع بيرجع صفحات ناقصة أحياناً"""
-    headers = {
+def browser_headers():
+    return {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
     }
+
+def fetch_table():
+    """سحب الصفحة مع ٣ محاولات — الموقع بيرجع صفحات ناقصة أحياناً"""
+    headers = browser_headers()
     last_err = None
     for attempt in range(1, 4):
         try:
@@ -116,6 +159,134 @@ def get_stocks_data():
 
     return results
 
+# ===== خريطة القطاعات =====
+
+def hidden_fields(soup):
+    """حقول الفورم المخفية (__VIEWSTATE واخواتها) — من غيرها الـ postback بيترفض"""
+    data = {}
+    for inp in soup.find_all("input", {"type": "hidden"}):
+        name = inp.get("name")
+        if name:
+            data[name] = inp.get("value", "")
+    return data
+
+def sector_page(session, headers):
+    """الصفحة الأصلية — منها بناخد حقول الفورم ومنها بنستخرج الخريطة"""
+    r = session.get(url, headers=headers, timeout=30)
+    r.raise_for_status()
+    return BeautifulSoup(r.content, 'html.parser')
+
+def sector_codes(soup, label, mapping):
+    """أكواد شركات القطاع من الجدول اللي رجع بعد الـ postback"""
+    table = soup.find("table", {"id": SECTOR_GRID})
+    if not table:
+        return 0
+    added = 0
+    for row in table.find_all("tr")[1:]:
+        cols = row.find_all("td")
+        if not cols:
+            continue
+        code = stock_code(cols[0])
+        if not code:
+            continue
+        mapping[code] = label
+        added += 1
+    return added
+
+def fetch_sector_map():
+    """بنلف على القطاعات واحد واحد ونبني كود السهم -> القطاع.
+    أي قطاع يفشل بيتخطى، والسكريبت بيكمل — القطاع مش سبب كافي لضرب التشغيلة كلها."""
+    headers = browser_headers()
+    session = requests.Session()
+    mapping = {}
+    ok = 0
+    try:
+        base = sector_page(session, headers)
+        state = hidden_fields(base)
+    except Exception as e:
+        print(f"⚠️ مقدرتش أفتح صفحة القطاعات: {type(e).__name__}: {e}")
+        return {}
+
+    for value, label in SECTORS:
+        soup = None
+        for attempt in (1, 2):
+            data = dict(state)
+            data["__EVENTTARGET"] = SECTOR_DROPDOWN
+            data["__EVENTARGUMENT"] = ""
+            data[SECTOR_DROPDOWN] = value
+            try:
+                r = session.post(url, data=data, headers=headers, timeout=40)
+                r.raise_for_status()
+                soup = BeautifulSoup(r.content, 'html.parser')
+                if soup.find("table", {"id": SECTOR_GRID}):
+                    break
+                soup = None
+            except Exception as e:
+                print(f"⚠️ قطاع {label} محاولة {attempt}: {type(e).__name__}: {e}")
+                soup = None
+            if soup is None and attempt == 1:
+                # الحالة بتبوظ بعد فشل — بنجيب صفحة جديدة ونحاول تاني
+                try:
+                    state = hidden_fields(sector_page(session, headers))
+                except Exception:
+                    pass
+                time.sleep(2)
+
+        if soup is None:
+            print(f"⚠️ قطاع {label}: اتخطى (الصفحة مجابتش الجدول)")
+            continue
+
+        added = sector_codes(soup, label, mapping)
+        if added:
+            ok += 1
+        print(f"🏷️ قطاع {label}: {added} شركة")
+
+        # بنحدّث الحالة من الرد نفسه عشان الـ postback اللي بعده يبقى سليم
+        fresh = hidden_fields(soup)
+        if fresh:
+            state = fresh
+        time.sleep(SECTOR_PAUSE)
+
+    if ok < 3 or len(mapping) < SECTOR_MIN_CODES:
+        print(f"⚠️ خريطة القطاعات ناقصة ({len(mapping)} كود من {ok} قطاع) — مش هستخدمها")
+        return {}
+    return mapping
+
+def load_sector_cache():
+    """الخريطة المحفوظة، بشرط إنها مش أقدم من أسبوع"""
+    try:
+        with open(SECTOR_CACHE_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+        mapping = data.get("map") or {}
+        saved = data.get("saved") or ""
+        if not isinstance(mapping, dict) or not mapping:
+            return None
+        age = (date.today() - datetime.strptime(saved, "%Y-%m-%d").date()).days
+        if age < 0 or age > SECTOR_CACHE_DAYS:
+            return None
+        print(f"🗂️ خريطة القطاعات محفوظة من {saved} ({len(mapping)} كود) — مش محتاجة تحديث")
+        return mapping
+    except Exception:
+        return None
+
+def save_sector_cache(mapping):
+    try:
+        with open(SECTOR_CACHE_FILE, "w", encoding="utf-8") as f:
+            json.dump({"saved": date.today().isoformat(), "map": mapping}, f, ensure_ascii=False)
+    except Exception as e:
+        print(f"⚠️ مش قادر أحفظ خريطة القطاعات: {type(e).__name__}: {e}")
+
+def with_sectors(stocks, mapping):
+    """إضافة القطاع لكل سهم. اللي مش موجود في الخريطة بياخد نص فاضي،
+    والسيرفر بيسيب قطاعه القديم زي ما هو."""
+    found = 0
+    for s in stocks:
+        sector = mapping.get(s.get("code") or "", "")
+        s["sector"] = sector
+        if sector:
+            found += 1
+    return found
+
 # --- تنفيذ السكريبت ---
 stocks = get_stocks_data()
 
@@ -133,6 +304,23 @@ if len(unique_stocks) < MIN_STOCKS:
     print(f"🛑 البيانات ناقصة: {len(unique_stocks)} شركة بس (الحد الأدنى {MIN_STOCKS})."
           " مش حينفع أبعت — الشيت سايب زي ما هو.")
     sys.exit(1)
+
+# القطاعات: مش بتوقف الإرسال لو فشلت
+sector_map = load_sector_cache()
+if sector_map is None:
+    print("🗂️ جاري تحديث خريطة القطاعات...")
+    try:
+        sector_map = fetch_sector_map()
+    except Exception as e:
+        print(f"⚠️ خريطة القطاعات فشلت: {type(e).__name__}: {e}")
+        sector_map = {}
+    if sector_map:
+        save_sector_cache(sector_map)
+if sector_map:
+    mapped = with_sectors(unique_stocks, sector_map)
+    print(f"🏷️ القطاعات: {mapped} من {len(unique_stocks)} شركة ليها قطاع")
+else:
+    print("⚠️ مفيش خريطة قطاعات — هنبعت الأسهم من غير قطاع، والسيرفر بيسيب القطاعات القديمة")
 
 try:
     # إرسال البيانات إلى Google Apps Script
