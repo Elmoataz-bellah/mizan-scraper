@@ -18,9 +18,12 @@ ZERO = ["0", "0.00", "0.0", ""]
 def clean_name(name):
     """تنظيف اسم الشركة ليحتوي على أول 3 كلمات فقط"""
     words = name.split()
-    if len(words) > 3:
-        return " ".join(words[:3])
-    return name
+    out = " ".join(words[:3]) if len(words) > 3 else name
+    out = out.strip()
+    # قوس مفتوح اتقطع في النص بيبان غلط في التطبيق
+    if out.count("(") > out.count(")"):
+        out = out.replace("(", "", 1).strip()
+    return out
 
 def to_num(text):
     """خلية نصية -> رقم. بترجع None لو مش رقم (فراغ، نص، أو شرطة)"""
@@ -57,6 +60,15 @@ def fetch_table():
             time.sleep(10)
     return None
 
+def stock_code(cell):
+    """كود السهم من لينك الصفحة (زي ODHN.CA) — مفتاح ثابت مش بيتغير زي الاسم"""
+    a = cell.find("a")
+    if not a:
+        return ""
+    href = a.get("href") or ""
+    m = re.search(r"Code=([A-Za-z0-9.\-]+)", href)
+    return m.group(1).strip() if m else ""
+
 def get_stocks_data():
     table = fetch_table()
     if table is None:
@@ -85,19 +97,20 @@ def get_stocks_data():
             continue
 
         last_price = to_num(cols[1].text)    # اخر سعر
+        open_price = to_num(cols[2].text)    # سعر الفتح
         prev_close = to_num(cols[5].text)    # إقفال سابق
 
         # السهم اللي ما اتداولش النهاردة: بناخد إقفال سابق بدل ما نشيله
         price = last_price if (last_price and last_price > 0) else prev_close
         if not price or price <= 0:
             continue
-        if not prev_close or prev_close <= 0:
-            prev_close = price
 
         results.append({
+            "code": stock_code(cols[0]),                      # كود السهم — المفتاح الثابت
             "name": clean_name(name_raw),
-            "price": price,          # اخر سعر
-            "change": prev_close     # إقفال سابق — الكود بيحسب نسبة التغير منه
+            "price": price,                                   # اخر سعر
+            "change": prev_close if prev_close else 0,        # إقفال سابق — صفر لو المصدر مش باعته
+            "open": open_price if open_price else 0           # سعر الفتح — مرجع بديل
         })
 
     return results
@@ -109,8 +122,8 @@ if not stocks:
     print("⚠️ لا توجد بيانات صالحة لإرسالها.")
     sys.exit(1)
 
-# حذف التكرار بناءً على اسم الشركة
-unique_stocks = list({v['name']: v for v in stocks}.values())
+# حذف التكرار: بالكود لو موجود، وإلا بالاسم
+unique_stocks = list({(v.get('code') or v['name']): v for v in stocks}.values())
 
 print(f"✅ تم تصفية البيانات: متبقي {len(unique_stocks)} شركة (بعد حذف الأصفار والتكرار).")
 
