@@ -15,10 +15,12 @@ news_scraper.py — أخبار نبض الأسعار
     اللي scraper.py بياخد منه أسعار الأسهم).
   - كوبونات الأرباح والأسهم المجانية من أجندة نفس الموقع.
   - بيانات البنك المركزي المصري (قرارات الفائدة، التضخم، الاحتياطي، التحويلات).
-  - جوجل نيوز (RSS) لاستعلامات الدهب والدولار والبورصة، بعد الفلترة.
+  - جوجل نيوز (RSS) لاستعلامات الدهب والدولار والبورصة والطاقة، بعد الفلترة.
 
-التصنيف (عمود category في شيت News):
-  "الأسهم" / "الدولار" / "الذهب" — التطبيق بيبني التابات من القيم دي.
+التصنيف (عمود category في شيت News) — تابين بس:
+  "البورصة"  — الأسهم: إفصاحات الشركات، الكوبونات، الأسهم المجانية، حركة المؤشر
+  "الأسواق"  — الذهب، الدولار، والطاقة (بنزين، سولار، بوتاجاز، كهرباء، غاز طبيعي)
+الموضوع بيتكتب كمان في أول العنوان (أسهم/دولار/ذهب/طاقة) عشان يبان جوه التاب.
 
 الأمان: إعادة المحاولة 3 مرات. لو أي مصدر أساسي (إفصاحات، كوبونات، أسهم
 مجانية) فشل، السكريبت بيوقف بـ exit 1 من غير ما يبعت حاجة — فالشيت بيفضل
@@ -51,15 +53,24 @@ CAIRO = timezone(timedelta(hours=2))
 TAG_STOCKS = "الأسهم"
 TAG_DOLLAR = "الدولار"
 TAG_GOLD = "الذهب"
+TAG_ENERGY = "الطاقة"
 
-# النسخة اللي على جوجل بلاي بتعرض تابين بس: اقتصاد وأخبار المال.
-# فبنكتب كل خبر تحت "أخبار المال" وبنحط الموضوع في أول العنوان،
-# عشان الأخبار تظهر في التطبيق الحالي من غير build جديد.
-SHEET_CATEGORY = "أخبار المال"
-TAG_PREFIX = {TAG_STOCKS: "أسهم", TAG_DOLLAR: "دولار", TAG_GOLD: "ذهب"}
+# التطبيق بقى تابين: البورصة (أسهم) والأسواق (ذهب/دولار/طاقة).
+# عمود category في الشيت بياخد اسم التاب على طول، والموضوع بيتكتب كمان في أول
+# العنوان عشان يبان جوه التاب.
+TAB_STOCKS = "البورصة"
+TAB_MARKETS = "الأسواق"
+TAB_FOR_TAG = {
+    TAG_STOCKS: TAB_STOCKS,
+    TAG_DOLLAR: TAB_MARKETS,
+    TAG_GOLD: TAB_MARKETS,
+    TAG_ENERGY: TAB_MARKETS,
+}
+TAG_PREFIX = {TAG_STOCKS: "أسهم", TAG_DOLLAR: "دولار",
+              TAG_GOLD: "ذهب", TAG_ENERGY: "طاقة"}
 
 MAX_PER_TAG = 15
-MAX_TOTAL = 36
+MAX_TOTAL = 40
 COMPANY_NEWS_DAYS = 3        # نافذة أخبار الشركات
 AGENDA_DAYS_BACK = 10        # أجندة الكوبونات/الأسهم المجانية: لفوق كام يوم
 AGENDA_DAYS_AHEAD = 21       # وقدام كام يوم
@@ -85,6 +96,15 @@ RSS_QUERIES = {
         "البورصة المصرية مؤشر",
         "EGX30",
         "نتائج أعمال شركات البورصة المصرية",
+    ],
+    TAG_ENERGY: [
+        "أسعار البنزين في مصر قرار",
+        "تحريك أسعار الوقود مصر",
+        "لجنة تسعير المنتجات البترولية",
+        "سعر السولار والمازوت مصر",
+        "أسطوانة البوتاجاز سعر جديد",
+        "أسعار الكهرباء شرائح قرار",
+        "أسعار الغاز الطبيعي في مصر",
     ],
 }
 
@@ -235,6 +255,26 @@ DOLLAR_WORDS = ["الدولار", "الجنيه مقابل", "سعر الصرف"
 STOCKS_WORDS = ["البورصه", "egx", "المؤشر", "راس المال", "الاسهم", "السهم",
                 "الطرح العام", "المقيده"]
 
+# الطاقة: قرارات تسعير الوقود والكهرباء والغاز في مصر بس — مش مشروعات ولا آراء.
+ENERGY_WORDS = ["البنزين", "للبنزين", "بالبنزين", "السولار", "المازوت", "الديزل",
+                "الوقود", "للوقود", "المحروقات", "البوتاجاز", "اسطوانه", "اسطوانات",
+                "الكهرباء", "للكهرباء", "الغاز الطبيعي", "المنتجات البتروليه",
+                "تعريفه الكهرباء", "شرائح الكهرباء"]
+
+# كلمات بتخلي حركة السعر في الطاقة قرار مش مجرد رقم بيتحرك
+ENERGY_DECISION_WORDS = ["المنتجات البتروليه", "تحريك", "تعريفه", "التموين",
+                         "وزاره البترول", "وزاره الكهرباء", "جهاز تنظيم",
+                         "الشرائح", "شريحه", "البرلمان", "مجلس الوزراء",
+                         "رسميا", "بدء التطبيق", "تطبيق الاسعار", "الاسطوانات",
+                         "شرائح", "رفع اسعار", "خفض اسعار", "زياده اسعار",
+                         "تخفيض اسعار", "اسعار جديده", "سعر جديد"]
+
+# علامات إن العنوان بيعلن تغيير أو قرار سعر — يعني خبر مش جدول أسعار يومي
+ENERGY_CHANGE_MARKERS = ["الجديده", "بدءا من", "اعتبارا من", "اول ",
+                         "قرار بتحريك", "قرار بزياده", "قرار برفع", "قرار بتخفيض",
+                         "تعلن", "اعلنت", "قررت", "تقرر", "تحريك اسعار",
+                         "زياده اسعار", "رفع اسعار", "خفض اسعار", "تثبيت اسعار"]
+
 # كلمات مش مميزة لوحدها في أسماء الشركات (مش بنستخدمها للتعرف على شركة)
 PLACE_WORDS = {
     "السعوديه", "الامارات", "الكويت", "قطر", "البحرين", "عمان", "الاردن",
@@ -310,6 +350,8 @@ def is_price_table(title_norm):
                                              "الجنيه الذهب", "عيار 21", "عيار 24"))
     dated = bool(re.search(r"\d{1,2}[-/]\d{1,2}", title_norm)) or any(
         w in title_norm for w in WEEKDAYS + MONTHS) or "اليوم" in title_norm or "الان" in title_norm
+    energy_mentions = any(w in title_norm for w in ENERGY_WORDS)
+    energy_change = energy_mentions and any(w in title_norm for w in ENERGY_CHANGE_MARKERS)
     if mentions and ("يسجل" in title_norm or "سجل" in title_norm) and (
             "استقرار" in title_norm or "اسعار" in title_norm or "سعر" in title_norm):
         return True
@@ -319,6 +361,17 @@ def is_price_table(title_norm):
                                or "اسعار الذهب" in title_norm or "اسعار الدولار" in title_norm):
         return True
     if title_norm.startswith("اسعار") and dated:
+        # الطاقة ليها تفصيل: عنوان بيعلن قرار تغيير سعر خبر، مش جدول أسعار
+        if energy_mentions and energy_change:
+            return False
+        return True
+    # الطاقة: "سعر البنزين اليوم" / "تعريفة الكهرباء اليوم" تقرير أسعار مش قرار
+    if energy_mentions and not energy_change and (
+            title_norm.startswith("سعر ") or title_norm.startswith("اسعار ")
+            or "سعر البنزين" in title_norm or "سعر السولار" in title_norm
+            or "سعر الكهرباء" in title_norm or "سعر الغاز" in title_norm
+            or "سعر الاسطوانه" in title_norm or "اسعار البنزين" in title_norm
+            or "اسعار الكهرباء" in title_norm or "قائمه الاسعار" in title_norm):
         return True
     return False
 
@@ -334,7 +387,7 @@ def has_action(title_norm):
 def has_entity(title_norm, company_keys):
     if company_in_title(title_norm, company_keys):
         return True
-    for group in (GOLD_WORDS, DOLLAR_WORDS, STOCKS_WORDS):
+    for group in (GOLD_WORDS, DOLLAR_WORDS, STOCKS_WORDS, ENERGY_WORDS):
         for w in group:
             if w in title_norm:
                 return True
@@ -357,13 +410,15 @@ def classify(title_norm, company_keys, raw_title=""):
         return None, "مفيش حدث"
     if not company_in_title(title_norm, company_keys):
         # أداة أو سياسة بس: لازم سبب أو قرار، مش حركة سعر مجردة
-        if not any(w in title_norm for w in DECISION_WORDS):
+        if not any(w in title_norm for w in DECISION_WORDS + ENERGY_DECISION_WORDS):
             return None, "حركة سعر من غير سبب"
     # التصنيف
     if company_in_title(title_norm, company_keys):
         return TAG_STOCKS, "شركة مقيدة"
     if any(w in title_norm for w in GOLD_WORDS):
         return TAG_GOLD, "ذهب"
+    if any(w in title_norm for w in ENERGY_WORDS):
+        return TAG_ENERGY, "طاقة"
     if any(w in title_norm for w in DOLLAR_WORDS):
         return TAG_DOLLAR, "دولار/سياسة نقدية"
     if any(w in title_norm for w in STOCKS_WORDS):
@@ -684,7 +739,7 @@ def scrape():
     dropped = []
     news_rows = []
     agenda_rows = []
-    rss_rows = {TAG_GOLD: [], TAG_DOLLAR: [], TAG_STOCKS: []}
+    rss_rows = {TAG_GOLD: [], TAG_DOLLAR: [], TAG_STOCKS: [], TAG_ENERGY: []}
     raw = {"news": 0, "dividends": 0, "bonus": 0, "rss": 0}
 
     # 1) إفصاحات الشركات — العمود الفقري
@@ -771,7 +826,7 @@ def scrape():
             kept_tokens.append(set(key.split()))
             prefix = TAG_PREFIX.get(tag, tag)
             final.append({
-                "category": SHEET_CATEGORY,
+                "category": TAB_FOR_TAG.get(tag, TAB_MARKETS),
                 "title": shorten("%s: %s" % (prefix, row["title"])),
                 "description": "المصدر: %s" % row["source"],
                 "image": "",
@@ -787,8 +842,9 @@ def scrape():
     # الدولار: بيانات البنك المركزي مضمونة (٣ بالكتير)، والباقي أخبار السوق
     dollar_rows = cbe[:3] + [r for r in rss_rows[TAG_DOLLAR] if r not in cbe[:3]][:8]
     dollar_rows.sort(key=lambda r: r["dt"], reverse=True)
-    counts[TAG_DOLLAR] = add(dollar_rows, TAG_DOLLAR, 11)
-    counts[TAG_GOLD] = add(rss_rows[TAG_GOLD], TAG_GOLD, 10)
+    counts[TAG_DOLLAR] = add(dollar_rows, TAG_DOLLAR, 7)
+    counts[TAG_GOLD] = add(rss_rows[TAG_GOLD], TAG_GOLD, 7)
+    counts[TAG_ENERGY] = add(rss_rows[TAG_ENERGY], TAG_ENERGY, 8)
 
     final = final[:MAX_TOTAL]
     raw["company_news_kept"] = len(news_rows)
@@ -800,15 +856,23 @@ def main():
     final, counts, dropped, raw = scrape()
 
     print("\n📊 النتيجة: %d خبر" % len(final))
-    for tag in (TAG_STOCKS, TAG_DOLLAR, TAG_GOLD):
+    for tag in (TAG_STOCKS, TAG_DOLLAR, TAG_GOLD, TAG_ENERGY):
         print("   %s: %d" % (tag, counts[tag]))
+    tab_counts = {TAB_STOCKS: 0, TAB_MARKETS: 0}
+    for row in final:
+        tab_counts[row["category"]] = tab_counts.get(row["category"], 0) + 1
+    for tab in (TAB_STOCKS, TAB_MARKETS):
+        print("   تاب %s: %d" % (tab, tab_counts.get(tab, 0)))
     print("   اتقرأ: إفصاحات %d، كوبونات %d، أسهم مجانية %d، جوجل %d"
           % (raw["news"], raw["dividends"], raw["bonus"], raw["rss"]))
     print("   اترمى في الفلترة: %d" % len(dropped))
 
-    empty = [t for t in (TAG_STOCKS, TAG_DOLLAR, TAG_GOLD) if counts[t] == 0]
+    empty = [t for t in (TAG_STOCKS, TAG_DOLLAR, TAG_GOLD, TAG_ENERGY) if counts[t] == 0]
     if empty:
-        print("⚠️ تاب فاضي بعد الفلترة: %s — هنيجي عليه. باقي المصادر رجعت بيانات." % "، ".join(empty))
+        print("⚠️ موضوع فاضي بعد الفلترة: %s — هنيجي عليه. باقي المصادر رجعت بيانات." % "، ".join(empty))
+    for tab in (TAB_STOCKS, TAB_MARKETS):
+        if tab_counts.get(tab, 0) == 0:
+            print("⚠️ تاب %s طالع فاضي في التشغيلة دي." % tab)
     if len(final) < 8:
         print("🛑 عدد الأخبار قليل (%d) — مش هنبعت." % len(final))
         sys.exit(1)
