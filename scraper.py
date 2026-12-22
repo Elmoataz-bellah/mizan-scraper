@@ -15,6 +15,9 @@ APP_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzHsQnJf_H8OHvg4bgH9qy
 # لو الصفحة رجعت أقل من كده، السكريبت بيفشل ويبعت إشارة حمراء، والشيت بيفضل زي ما هو
 # بدل ما قائمة كاملة تتمسح وتتحول لـ٢٢ شركة.
 MIN_STOCKS = 120
+# لو أكتر من النسبة دي من غير آخر سعر، الصفحة بايظة ومبنبعتش
+MAX_NO_PRICE_RATIO = 0.25
+_NO_LAST_PRICE = 0   # كام سهم جاله آخر سعر صفر
 
 ZERO = ["0", "0.00", "0.0", ""]
 
@@ -148,6 +151,12 @@ def get_stocks_data():
         price = last_price if (last_price and last_price > 0) else prev_close
         if not price or price <= 0:
             continue
+
+        if not (last_price and last_price > 0):
+            # الصفحة بترجع صفر في عمود آخر سعر أحياناً وهي بتتحدث.
+            # بنعدّهم عشان مننشرش أسعار قديمة على إنها النهاردة.
+            global _NO_LAST_PRICE
+            _NO_LAST_PRICE += 1
 
         results.append({
             "code": stock_code(cols[0]),                      # كود السهم — المفتاح الثابت
@@ -300,6 +309,14 @@ unique_stocks = list({(v.get('code') or v['name']): v for v in stocks}.values())
 print(f"✅ تم تصفية البيانات: متبقي {len(unique_stocks)} شركة (بعد حذف الأصفار والتكرار).")
 
 # حماية: مش بنمسح الشيت بقائمة ناقصة
+_no_last = _NO_LAST_PRICE
+_ratio = (_no_last / float(len(unique_stocks))) if unique_stocks else 1.0
+if _ratio > MAX_NO_PRICE_RATIO:
+    print("🛑 الصفحة راجعة ناقصة: %d شركة من %d من غير آخر سعر (%.0f%%)."
+          " مش حينفع أبعت أسعار قديمة — الشيت سايب زي ما هو."
+          % (_no_last, len(unique_stocks), _ratio * 100))
+    sys.exit(1)
+
 if len(unique_stocks) < MIN_STOCKS:
     print(f"🛑 البيانات ناقصة: {len(unique_stocks)} شركة بس (الحد الأدنى {MIN_STOCKS})."
           " مش حينفع أبعت — الشيت سايب زي ما هو.")
