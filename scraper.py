@@ -15,6 +15,17 @@ APP_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzHsQnJf_H8OHvg4bgH9qy
 # لو الصفحة رجعت أقل من كده، السكريبت بيفشل ويبعت إشارة حمراء، والشيت بيفضل زي ما هو
 # بدل ما قائمة كاملة تتمسح وتتحول لـ٢٢ شركة.
 MIN_STOCKS = 120
+
+# ===== السوق: المؤشرات وقيمة التداول =====
+# المؤشرات من مباشر (نفس الأرقام اللي في كارت الأسعار اليومي)
+MUBASHER_URL = "https://www.mubasher.info/markets/EGX"
+# قيمة التداول الإجمالية للجلسة من ملخص السوق
+EAC_URL = "https://eac-finance.com/en/market-summary/"
+# كود المؤشر في مباشر -> الاسم اللي التطبيق بيستخدمه
+INDEX_CODES = [("EGX30", "egx30"), ("EGX70 EWI", "egx70"),
+               ("EGX100 EWI", "egx100"), ("SHARIAH", "shariah")]
+# قيمة تداول أقل/أكبر من كده معناها إن القراءة بايظة — منبعتهاش
+VALUE_MIN, VALUE_MAX = 50_000_000, 300_000_000_000
 # لو أكتر من النسبة دي من غير آخر سعر، الصفحة بايظة ومبنبعتش
 MAX_NO_PRICE_RATIO = 0.25
 _NO_LAST_PRICE = 0   # كام سهم جاله آخر سعر صفر
@@ -296,6 +307,85 @@ def with_sectors(stocks, mapping):
             found += 1
     return found
 
+# ===== السوق: المؤشرات وقيمة التداول =====
+
+def json_array_after(html_text, key):
+    """مصفوفة JSON مدمجة في صفحة مباشر — بنقصّها بقوس متوازن ونقراها"""
+    i = html_text.find('"%s":[' % key)
+    if i < 0:
+        return None
+    j = html_text.index('[', i)
+    depth = 0
+    for k in range(j, len(html_text)):
+        ch = html_text[k]
+        if ch == '[':
+            depth += 1
+        elif ch == ']':
+            depth -= 1
+            if depth == 0:
+                return html_text[j:k + 1]
+    return None
+
+def fetch_indices():
+    """EGX30 وEGX70 وEGX100 والشريعة — القيمة ونسبة التغير وتاريخ الجلسة.
+    بيرجع dict فاضي لو فشل، والسيرفر بيسيب آخر أرقام زي ما هي."""
+    out = {}
+    try:
+        r = requests.get(MUBASHER_URL, headers=browser_headers(), timeout=25)
+        r.raise_for_status()
+        raw = json_array_after(r.text, "indices")
+        if not raw:
+            raise ValueError("مفيش جدول مؤشرات في الصفحة")
+        wanted = dict(INDEX_CODES)
+        for item in json.loads(raw):
+            code = (item.get("code") or "").strip()
+            if code not in wanted:
+                continue
+            key = wanted[code]
+            value = item.get("value")
+            if value is None:
+                continue
+            out[key] = float(value)
+            out[key + "_pct"] = float(item.get("changePercentage") or 0)
+            if item.get("priceDate"):
+                out["date"] = item["priceDate"]
+    except Exception as e:
+        print(f"⚠️ المؤشرات: {type(e).__name__}: {e}")
+        return {}
+    print(f"📊 المؤشرات: EGX30 {out.get('egx30')} | EGX70 {out.get('egx70')} | "
+          f"EGX100 {out.get('egx100')} | الشريعة {out.get('shariah')} | جلسة {out.get('date')}")
+    return out
+
+def fetch_trading_value():
+    """قيمة التداول الإجمالية للجلسة بالجنيه"""
+    try:
+        r = requests.get(EAC_URL, headers=browser_headers(), timeout=25)
+        r.raise_for_status()
+        # الرقم في الصفحة جوه خلية لوحده، فبنشيل الوسوم الأول
+        text = BeautifulSoup(r.text, "html.parser").get_text(" ")
+        m = re.search(r"Trading Value\s*([\d,]{6,})", text)
+        if not m:
+            raise ValueError("مفيش قيمة تداول في الصفحة")
+        v = float(m.group(1).replace(",", ""))
+        if not (VALUE_MIN <= v <= VALUE_MAX):
+            raise ValueError(f"قيمة مش منطقية: {v:,.0f}")
+        print(f"💰 قيمة التداول: {v:,.0f} جنيه")
+        return v
+    except Exception as e:
+        print(f"⚠️ قيمة التداول: {type(e).__name__}: {e}")
+        return None
+
+def market_payload():
+    """اللي بيتبعت جوه نفس البوست بتاع الأسهم تحت مفتاح market"""
+    m = fetch_indices()
+    value = fetch_trading_value()
+    if value:
+        m["value"] = value
+    m["source"] = "scraper"
+    m["time"] = datetime.now().strftime("%H:%M")
+    m.setdefault("date", date.today().isoformat())
+    return m
+
 # --- تنفيذ السكريبت ---
 stocks = get_stocks_data()
 
@@ -341,12 +431,14 @@ else:
 
 try:
     # إرسال البيانات إلى Google Apps Script
+    market = market_payload()
     res = requests.post(
         APP_SCRIPT_URL,
-        json={"type": "update_stocks", "data": unique_stocks},
+        json={"type": "update_stocks", "data": unique_stocks, "market": market},
         timeout=120
     )
     print(f"🚀 رد جوجل شيت: {res.text}")
 except Exception as e:
     print(f"❌ فشل الإرسال لجوجل: {e}")
     sys.exit(1)
+
