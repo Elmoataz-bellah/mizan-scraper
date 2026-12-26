@@ -9,7 +9,7 @@ from datetime import date, datetime
 # الرابط الخاص ببيانات القطاعات والأسهم
 url = "https://egksco-online.com/etrade/Sectors.aspx"
 # يفضل دائماً استخدام Environment Variable للرابط، لكن وضعته لك هنا مباشرة كما طلبت
-APP_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzHsQnJf_H8OHvg4bgH9qyBtqjYWVj3jaSDL0Nx5RLF-BNBS3Qno0fF35CA1v9pCRo/exec"
+APP_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbwKgLqlMs6BJPSw1pRMekZYS0xBgU6iZUggxZzwLhFZ3BsXdW4GmK5VV5HffKu45URp/exec"
 
 # أقل عدد شركات مقبول قبل الإرسال.
 # لو الصفحة رجعت أقل من كده، السكريبت بيفشل ويبعت إشارة حمراء، والشيت بيفضل زي ما هو
