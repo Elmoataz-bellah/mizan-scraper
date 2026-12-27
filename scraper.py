@@ -153,6 +153,9 @@ def get_stocks_data():
         # الاسم لازم يكون نص حقيقي مش رقم
         if name_raw.replace('.', '').isdigit():
             continue
+        # صفوف المؤشرات مش أسهم — متتبعتش مع قائمة الشركات
+        if "INDEX" in name_raw.upper() or "مؤشر" in name_raw:
+            continue
 
         last_price = to_num(cols[1].text)    # اخر سعر
         open_price = to_num(cols[2].text)    # سعر الفتح
@@ -441,4 +444,5 @@ try:
 except Exception as e:
     print(f"❌ فشل الإرسال لجوجل: {e}")
     sys.exit(1)
+
 
