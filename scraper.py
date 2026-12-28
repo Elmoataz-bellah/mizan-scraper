@@ -4,7 +4,8 @@ import json
 import re
 import sys
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 # الرابط الخاص ببيانات القطاعات والأسهم
 url = "https://egksco-online.com/etrade/Sectors.aspx"
@@ -29,6 +30,23 @@ VALUE_MIN, VALUE_MAX = 50_000_000, 300_000_000_000
 # لو أكتر من النسبة دي من غير آخر سعر، الصفحة بايظة ومبنبعتش
 MAX_NO_PRICE_RATIO = 0.25
 _NO_LAST_PRICE = 0   # كام سهم جاله آخر سعر صفر
+
+# ===== نافذة الجلسة =====
+# البورصة المصرية: الأحد-الخميس، الجلسة 10:00 لـ 14:30.
+# بنسيب هامش لحد 15:45 عشان إقفال اليوم يتسجل بعد القفل. الجمعة والسبت إجازة.
+# أي تشغيلة بره النافذة دي بتخرج بنجاح من غير سحب ولا إرسال (مش عايزين أحمر كدّاب).
+SESSION_WEEKDAYS = (6, 0, 1, 2, 3)   # الأحد=6، الاثنين=0 ... الخميس=3 (datetime.weekday)
+SESSION_START_HHMM = 1000
+SESSION_END_HHMM = 1545
+# الصفحة أحياناً بترجع جدول فاضي أو ناقص في أول لحظة. بنعيد السحب كذا دورة قبل ما نفشل.
+MAX_FETCH_CYCLES = 3
+FETCH_CYCLE_SLEEP = 45   # ثانية بين كل دورة
+
+# ===== فحص EGX30 من مصدر تاني =====
+# مباشر هو المصدر اللي بنقرا منه المؤشرات. قبل ما نبعت، بنقارن EGX30 بمصدر مستقل
+# (TradingView) — لو الفرق أكبر من ١٪ يبقى فيه حاجة غلط ومبنبعتش.
+CROSS_CHECK_URL = "https://scanner.tradingview.com/egypt/scan"
+CROSS_CHECK_MAX_DIFF = 1.0   # نسبة مئوية
 
 ZERO = ["0", "0.00", "0.0", ""]
 
@@ -389,21 +407,95 @@ def market_payload():
     m.setdefault("date", date.today().isoformat())
     return m
 
+def cairo_now():
+    """الوقت دلوقتي بتوقيت القاهرة (سيرفرات GitHub بتشتغل UTC)."""
+    try:
+        return datetime.now(ZoneInfo("Africa/Cairo"))
+    except Exception:
+        # لو مفيش بيانات مناطق زمنية على السيرفر: القاهرة = UTC+2 في الشتاء
+        return datetime.utcnow() + timedelta(hours=2)
+
+
+def in_session_window(now=None):
+    """جوه نافذة الجلسة؟ (الأحد-الخميس، 10:00-15:45 بتوقيت القاهرة)"""
+    now = now or cairo_now()
+    if now.weekday() not in SESSION_WEEKDAYS:
+        return False
+    hhmm = now.hour * 100 + now.minute
+    return SESSION_START_HHMM <= hhmm <= SESSION_END_HHMM
+
+
+def reset_no_last_counter():
+    global _NO_LAST_PRICE
+    _NO_LAST_PRICE = 0
+
+
+def fetch_egx30_cross_check():
+    """EGX30 من TradingView — مصدر مستقل عن مباشر. بيرجع None لو فشل."""
+    try:
+        r = requests.post(
+            CROSS_CHECK_URL,
+            json={"symbols": {"tickers": ["EGX:EGX30"]}, "columns": ["close"]},
+            headers={"User-Agent": browser_headers()["User-Agent"],
+                     "Content-Type": "application/json"},
+            timeout=25,
+        )
+        r.raise_for_status()
+        for row in (r.json().get("data") or []):
+            if row.get("s") == "EGX:EGX30":
+                vals = row.get("d") or []
+                if vals and isinstance(vals[0], (int, float)) and vals[0] > 0:
+                    return float(vals[0])
+        print("⚠️ فحص EGX30 التاني: مفيش قيمة في رد TradingView")
+        return None
+    except Exception as e:
+        print(f"⚠️ فحص EGX30 التاني: {type(e).__name__}: {e}")
+        return None
+
+
+def cross_check_egx30(ours):
+    """يقارن EGX30 اللي هنبعته بمصدر تاني. True = آمن للإرسال."""
+    other = fetch_egx30_cross_check()
+    if not ours or not other:
+        print("⚠️ فحص EGX30: المصدر التاني مش متاح — هنبعت من غير فحص.")
+        return True
+    diff = abs(float(ours) - float(other)) / float(other) * 100.0
+    if diff > CROSS_CHECK_MAX_DIFF:
+        print(f"🛑 EGX30 مش متطابق: عندنا {float(ours):,.2f} والمصدر التاني {float(other):,.2f}"
+              f" (فرق {diff:.2f}%). مش حينفع أبعت الأسهم — الشيت سايب زي ما هو.")
+        return False
+    print(f"✅ فحص EGX30: {float(ours):,.2f} ضد {float(other):,.2f} (فرق {diff:.2f}%) — مطابق.")
+    return True
+
+
 # --- تنفيذ السكريبت ---
-stocks = get_stocks_data()
+# 1) بره الجلسة: خروج بنجاح من غير سحب ولا إرسال.
+_now = cairo_now()
+if not in_session_window(_now):
+    print("⏸️ بره وقت الجلسة (%s %s) — مفيش سحب ولا إرسال، التشغيلة انتهت بنجاح."
+          % (_now.strftime("%Y-%m-%d"), _now.strftime("%H:%M")))
+    sys.exit(0)
 
-if not stocks:
-    print("⚠️ لا توجد بيانات صالحة لإرسالها.")
-    sys.exit(1)
+# 2) السحب: كذا دورة قبل الحكم بالفشل.
+unique_stocks = []
+_no_last = 0
+_ratio = 1.0
+for _cycle in range(1, MAX_FETCH_CYCLES + 1):
+    reset_no_last_counter()
+    stocks = get_stocks_data()
+    # حذف التكرار: بالكود لو موجود، وإلا بالاسم
+    unique_stocks = list({(v.get('code') or v['name']): v for v in stocks}.values())
+    _no_last = _NO_LAST_PRICE
+    _ratio = (_no_last / float(len(unique_stocks))) if unique_stocks else 1.0
+    print(f"📊 دورة {_cycle}/{MAX_FETCH_CYCLES}: {len(unique_stocks)} شركة، "
+          f"من غير آخر سعر {_no_last} ({_ratio*100:.0f}%)")
+    if len(unique_stocks) >= MIN_STOCKS and _ratio <= MAX_NO_PRICE_RATIO:
+        break
+    if _cycle < MAX_FETCH_CYCLES:
+        print(f"⚠️ الدورة {_cycle} ناقصة — إعادة السحب بعد {FETCH_CYCLE_SLEEP} ثانية")
+        time.sleep(FETCH_CYCLE_SLEEP)
 
-# حذف التكرار: بالكود لو موجود، وإلا بالاسم
-unique_stocks = list({(v.get('code') or v['name']): v for v in stocks}.values())
-
-print(f"✅ تم تصفية البيانات: متبقي {len(unique_stocks)} شركة (بعد حذف الأصفار والتكرار).")
-
-# حماية: مش بنمسح الشيت بقائمة ناقصة
-_no_last = _NO_LAST_PRICE
-_ratio = (_no_last / float(len(unique_stocks))) if unique_stocks else 1.0
+# 3) حماية: مش بنمسح الشيت بقائمة ناقصة
 if _ratio > MAX_NO_PRICE_RATIO:
     print("🛑 الصفحة راجعة ناقصة: %d شركة من %d من غير آخر سعر (%.0f%%)."
           " مش حينفع أبعت أسعار قديمة — الشيت سايب زي ما هو."
@@ -435,6 +527,8 @@ else:
 try:
     # إرسال البيانات إلى Google Apps Script
     market = market_payload()
+    if not cross_check_egx30(market.get("egx30")):
+        sys.exit(1)
     res = requests.post(
         APP_SCRIPT_URL,
         json={"type": "update_stocks", "data": unique_stocks, "market": market},
