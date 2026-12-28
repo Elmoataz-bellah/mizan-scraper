@@ -2,7 +2,7 @@ name: Update Mizan Data
 
 on:
   schedule:
-    - cron: '0 * * * *' # هيشتغل كل ساعة
+    - cron: '*/15 8-13 * * *' # هيشتغل كل ربع ساعة أيام الجلسة (10ص-4م القاهرة)
   workflow_dispatch: # زرار التشغيل اليدوي
 
 jobs:
