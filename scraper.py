@@ -526,6 +526,15 @@ else:
 
 try:
     # إرسال البيانات إلى Google Apps Script
+# حماية: مش بنبعت قائمة أصغر من اللي في التطبيق
+    try:
+        _cur = requests.get(APP_SCRIPT_URL + "?t=" + str(int(time.time())), timeout=60).json()
+        _cur_n = len(_cur.get("stocks") or [])
+    except Exception:
+        _cur_n = 0
+    if _cur_n and len(unique_stocks) < int(_cur_n * 0.95):
+        print("القائمة الجديدة أقل: %d مقابل %d" % (len(unique_stocks), _cur_n))
+        sys.exit(1)
     market = market_payload()
     if not cross_check_egx30(market.get("egx30")):
         sys.exit(1)
